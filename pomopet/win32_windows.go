@@ -57,6 +57,11 @@ var (
 	pSetProcessDPIAware         = user32.NewProc("SetProcessDPIAware")
 	pIsWindowVisible            = user32.NewProc("IsWindowVisible")
 	pGetDoubleClickTime         = user32.NewProc("GetDoubleClickTime")
+	pGetClientRect              = user32.NewProc("GetClientRect")
+	pSetScrollInfo              = user32.NewProc("SetScrollInfo")
+	pGetScrollInfo              = user32.NewProc("GetScrollInfo")
+	pGetKeyState                = user32.NewProc("GetKeyState")
+	pEnableWindow               = user32.NewProc("EnableWindow")
 	pMessageBoxW                = user32.NewProc("MessageBoxW")
 
 	pCreateCompatibleDC     = gdi32.NewProc("CreateCompatibleDC")
@@ -73,9 +78,11 @@ var (
 	pSetTextColor           = gdi32.NewProc("SetTextColor")
 	pCreateFontW            = gdi32.NewProc("CreateFontW")
 	pGetDeviceCaps          = gdi32.NewProc("GetDeviceCaps")
+	pGetTextExtentPoint32W  = gdi32.NewProc("GetTextExtentPoint32W")
 	pGetStockObject         = gdi32.NewProc("GetStockObject")
 
 	pGetModuleHandleW = kernel32.NewProc("GetModuleHandleW")
+	pGetLocaleInfoW   = kernel32.NewProc("GetLocaleInfoW")
 	pCreateMutexW     = kernel32.NewProc("CreateMutexW")
 
 	pShellNotifyIconW = shell32.NewProc("Shell_NotifyIconW")
@@ -108,13 +115,11 @@ const (
 	CS_HREDRAW = 0x0002
 	CS_VREDRAW = 0x0001
 
-	ES_AUTOHSCROLL       = 0x0080
-	ES_NUMBER            = 0x2000
-	BS_DEFPUSHBUTTON     = 0x0001
-	BS_AUTOCHECKBOX      = 0x0003
-	BS_GROUPBOX          = 0x0007
-	LBS_NOTIFY           = 0x0001
-	LBS_NOINTEGRALHEIGHT = 0x0100
+	ES_AUTOHSCROLL   = 0x0080
+	ES_NUMBER        = 0x2000
+	BS_DEFPUSHBUTTON = 0x0001
+	BS_AUTOCHECKBOX  = 0x0003
+	BS_GROUPBOX      = 0x0007
 
 	WM_CREATE          = 0x0001
 	WM_DESTROY         = 0x0002
@@ -129,19 +134,21 @@ const (
 	WM_LBUTTONDOWN     = 0x0201
 	WM_LBUTTONUP       = 0x0202
 	WM_LBUTTONDBLCLK   = 0x0203
+	WM_RBUTTONDOWN     = 0x0204
 	WM_RBUTTONUP       = 0x0205
 	WM_CAPTURECHANGED  = 0x0215
+	WM_SETFOCUS        = 0x0007
+	WM_KILLFOCUS       = 0x0008
+	WM_GETDLGCODE      = 0x0087
+	WM_KEYDOWN         = 0x0100
+	WM_VSCROLL         = 0x0115
+	WM_MOUSEWHEEL      = 0x020A
 	WM_APP             = 0x8000
 	WM_TRAY            = WM_APP + 1
 	WM_QUERYENDSESSION = 0x0011
 
 	BM_GETCHECK     = 0x00F0
 	BM_SETCHECK     = 0x00F1
-	LB_ADDSTRING    = 0x0180
-	LB_RESETCONTENT = 0x0184
-	LB_SETCURSEL    = 0x0186
-	LB_GETCURSEL    = 0x0188
-	LBN_DBLCLK      = 2
 	EM_SETCUEBANNER = 0x1501
 
 	SW_HIDE    = 0
@@ -210,6 +217,40 @@ const (
 
 var HWND_TOPMOST = ^uintptr(0)       // -1
 var HWND_NOTOPMOST = ^uintptr(0) - 1 // -2
+
+const (
+	DLGC_WANTARROWS = 0x0001
+	SB_VERT         = 1
+	SIF_RANGE       = 0x01
+	SIF_PAGE        = 0x02
+	SIF_POS         = 0x04
+	SIF_TRACKPOS    = 0x10
+
+	VK_CONTROL = 0x11
+	VK_SPACE   = 0x20
+	VK_PRIOR   = 0x21
+	VK_NEXT    = 0x22
+	VK_END     = 0x23
+	VK_HOME    = 0x24
+	VK_LEFT    = 0x25
+	VK_UP      = 0x26
+	VK_RIGHT   = 0x27
+	VK_DOWN    = 0x28
+	VK_DELETE  = 0x2E
+
+	LOCALE_USER_DEFAULT    = 0x0400
+	LOCALE_IFIRSTDAYOFWEEK = 0x100C
+)
+
+type SCROLLINFO struct {
+	CbSize   uint32
+	Mask     uint32
+	Min      int32
+	Max      int32
+	Page     uint32
+	Pos      int32
+	TrackPos int32
+}
 
 type POINT struct{ X, Y int32 }
 type RECT struct{ L, T, R, B int32 }

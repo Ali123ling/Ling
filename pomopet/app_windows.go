@@ -28,7 +28,7 @@ const (
 	keyColor = 0xFF00FF // transparent colour key
 )
 
-// timers / menu ids / control ids
+// timers / menu ids
 const (
 	tmrTick  = 1
 	tmrClick = 2
@@ -41,23 +41,6 @@ const (
 	cmdAutostart
 	cmdShowPet
 	cmdExit
-
-	idFocus     = 101
-	idShort     = 102
-	idLong      = 103
-	idEvery     = 104
-	idAutoBreak = 105
-	idAutoFocus = 106
-	idSound     = 107
-	idApply     = 108
-	idTaskEdit  = 201
-	idAdd       = 202
-	idList      = 203
-	idCurrent   = 204
-	idDone      = 205
-	idDelete    = 206
-	idClearDone = 207
-	idStats     = 301
 )
 
 var (
@@ -81,10 +64,7 @@ var (
 
 	brushes            = map[uint32]uintptr{}
 	fTime, fLabel, fTx uintptr
-	uiFont             uintptr
-	ctl                = map[int]uintptr{}
 	lastTip            string
-	lastStats          string
 )
 
 func sc(v int) int           { return int(math.Round(float64(v) * scale)) }
@@ -108,8 +88,10 @@ func fill(dc uintptr, x, y, w, h int, c uint32) {
 	pFillRect.Call(dc, uintptr(unsafe.Pointer(&r)), brush(c))
 }
 
-func mkFont(px, weight int) uintptr {
-	f, _, _ := pCreateFontW.Call(uintptr(-sc(px)), 0, 0, 0, uintptr(weight), 0, 0, 0,
+func mkFont(px, weight int) uintptr { return mkFontEx(px, weight, 0) }
+
+func mkFontEx(px, weight int, strike uintptr) uintptr {
+	f, _, _ := pCreateFontW.Call(uintptr(-sc(px)), 0, 0, 0, uintptr(weight), 0, 0, strike,
 		1 /*DEFAULT_CHARSET*/, 0, 0, 5 /*CLEARTYPE_QUALITY*/, 0, up("Segoe UI"))
 	return f
 }
@@ -139,22 +121,23 @@ func main() {
 	}
 
 	cfgPath = configPath()
-	cfg = loadConfig(cfgPath)
+	today = dayKey(now())
+	cfg = loadConfig(cfgPath, today)
 	cfg.rollStats(now())
 	tm.Reset(&cfg)
 
 	fTime = mkFont(24, 700)
 	fLabel = mkFont(11, 700)
 	fTx = mkFont(12, 400)
-	uiFont = mkFont(14, 400)
 
 	createPet()
 	createPanel()
 	trayAdd()
 
 	if len(cfg.Tasks) == 0 && !cfg.HasPos {
-		showAlert("Hi! Double-click me for tasks & settings", 8*time.Second)
+		showAlert("Hi! Double-click for tasks", 8*time.Second)
 	}
+	remindOverdue()
 
 	var msg MSG
 	for {
@@ -315,8 +298,19 @@ func abs(v int) int {
 	return v
 }
 
+// remindOverdue points out unfinished tasks from earlier days, but never in
+// the middle of a session.
+func remindOverdue() {
+	if n := cfg.overdue(today); n > 0 && !tm.Running {
+		showAlert(strconv.Itoa(n)+" unfinished from earlier", 10*time.Second)
+	}
+}
+
 func onTick() {
 	n := now()
+	if d := dayKey(n); d != today {
+		newDay(d)
+	}
 	if tm.Running && tm.Left(n) <= 0 {
 		finishPhase(true)
 	}
@@ -344,7 +338,7 @@ func finishPhase(completed bool) {
 	prev := tm.Phase
 	next := tm.Advance(&cfg, completed, now())
 	saveCfg()
-	refreshList()
+	refreshPanel()
 	if !completed {
 		alertUntil = time.Time{}
 		invalidate(petHwnd)
@@ -358,7 +352,7 @@ func finishPhase(completed bool) {
 		}
 		title = "Focus session complete!"
 		body = "Time for a " + strconv.Itoa(mins) + "-minute break. Stand up, stretch, drink some water."
-		showAlert("Break time! Step away for "+strconv.Itoa(mins)+" min!", 12*time.Second)
+		showAlert("Break time! Rest "+strconv.Itoa(mins)+" min", 12*time.Second)
 		if cfg.AutoBreak {
 			tm.Start(now())
 		}
@@ -369,7 +363,7 @@ func finishPhase(completed bool) {
 			showAlert("Back to it! Focus started", 10*time.Second)
 			tm.Start(now())
 		} else {
-			showAlert("Break over — click me to focus", 12*time.Second)
+			showAlert("Break over: click to focus", 12*time.Second)
 		}
 	}
 	showPet(true)
@@ -398,27 +392,33 @@ func showPet(show bool) {
 	}
 }
 
-func paintPet(hwnd uintptr) {
+// paintBuffered draws a window off-screen and copies it over in one go.
+func paintBuffered(hwnd uintptr, w, h int, draw func(dc uintptr)) {
 	var ps PAINTSTRUCT
 	hdc, _, _ := pBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	w, h := sc(petW), sc(petH)
 	mdc, _, _ := pCreateCompatibleDC.Call(hdc)
 	bmp, _, _ := pCreateCompatibleBitmap.Call(hdc, uintptr(w), uintptr(h))
 	oldBmp, _, _ := pSelectObject.Call(mdc, bmp)
-
-	fill(mdc, 0, 0, w, h, keyColor)
-	n := now()
-	drawBubble(mdc, n)
-	t := n.Sub(appStart).Seconds()
-	p := petCell * scale
-	x0 := (w - int(sprite.BodyW*p)) / 2
-	sprite.Draw(func(x, y, ww, hh int, c uint32) { fill(mdc, x, y, ww, hh, c) }, x0, sc(petTop), p, petState(n), t)
-
+	pSetBkMode.Call(mdc, TRANSPARENT)
+	draw(mdc)
 	pBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), mdc, 0, 0, SRCCOPY)
 	pSelectObject.Call(mdc, oldBmp)
 	pDeleteObject.Call(bmp)
 	pDeleteDC.Call(mdc)
 	pEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
+}
+
+func paintPet(hwnd uintptr) {
+	w, h := sc(petW), sc(petH)
+	paintBuffered(hwnd, w, h, func(dc uintptr) {
+		fill(dc, 0, 0, w, h, keyColor)
+		n := now()
+		drawBubble(dc, n)
+		t := n.Sub(appStart).Seconds()
+		p := petCell * scale
+		x0 := (w - int(sprite.BodyW*p)) / 2
+		sprite.Draw(func(x, y, ww, hh int, c uint32) { fill(dc, x, y, ww, hh, c) }, x0, sc(petTop), p, petState(n), t)
+	})
 }
 
 func drawText(dc uintptr, s string, font uintptr, color uint32, l, t, r, b int, flags uint32) {
@@ -444,7 +444,6 @@ func drawBubble(dc uintptr, n time.Time) {
 	pSelectObject.Call(dc, oldBr)
 	pSelectObject.Call(dc, oldPen)
 	pDeleteObject.Call(pen)
-	pSetBkMode.Call(dc, TRANSPARENT)
 
 	full := cfg.dur(tm.Phase)
 	left := tm.Left(n)
@@ -492,7 +491,7 @@ func drawBubble(dc uintptr, n time.Time) {
 	case idle && cfg.currentTask() == nil:
 		line = "Click: start · Right-click: menu"
 	case cfg.currentTask() != nil && tm.Phase == PhaseFocus:
-		line = "▶ " + cfg.currentTask().Text
+		line = "Now: " + cfg.currentTask().Text
 	case tm.Phase != PhaseFocus:
 		line = "Relax, stretch, look away ~"
 	default:
@@ -531,7 +530,7 @@ func showMenu(hwnd uintptr, fromTray bool) {
 		add(cmdSkip, "Skip break", MF_STRING)
 	}
 	sep()
-	add(cmdPanel, "Tasks && settings…", MF_STRING)
+	add(cmdPanel, "Tasks, calendar && settings…", MF_STRING)
 	chk := func(b bool) uintptr {
 		if b {
 			return MF_CHECKED
@@ -665,234 +664,4 @@ func setAutostart(on bool) {
 	}
 	v, _ := syscall.UTF16FromString(`"` + exe + `"`)
 	pRegSetValueExW.Call(k, up(appName), 0, REG_SZ, uintptr(unsafe.Pointer(&v[0])), uintptr(len(v)*2))
-}
-
-// ======================= tasks & settings panel =======================
-
-const panW, panH = 440, 520
-
-func createPanel() {
-	registerClass("PomoPetPanel", syscall.NewCallback(panelProc), 0, func() uintptr {
-		b, _, _ := pGetStockObject.Call(WHITE_BRUSH)
-		return b
-	}())
-	style := uintptr(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
-	rc := RECT{0, 0, int32(sc(panW)), int32(sc(panH))}
-	pAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), style, 0, WS_EX_CONTROLPARENT)
-	panHwnd, _, _ = pCreateWindowExW.Call(WS_EX_CONTROLPARENT, up("PomoPetPanel"), up(appName+" — Tasks & Settings"), style,
-		0x80000000, 0x80000000, uintptr(rc.R-rc.L), uintptr(rc.B-rc.T), 0, 0, hInst, 0) // CW_USEDEFAULT
-
-	c := func(id int, class, text string, style uint32, ex uintptr, x, y, w, h int) uintptr {
-		hw, _, _ := pCreateWindowExW.Call(ex, up(class), up(text), uintptr(WS_CHILD|WS_VISIBLE|style),
-			scu(x), scu(y), scu(w), scu(h), panHwnd, uintptr(id), hInst, 0)
-		sendMsg(hw, WM_SETFONT, uiFont, 1)
-		if id > 0 {
-			ctl[id] = hw
-		}
-		return hw
-	}
-	num := func(id, x, y int) {
-		c(id, "EDIT", "", WS_TABSTOP|ES_NUMBER|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, x, y, 56, 24)
-	}
-	lbl := func(text string, x, y, w int) { c(0, "STATIC", text, 0, 0, x, y+3, w, 20) }
-
-	c(0, "BUTTON", "Timer", BS_GROUPBOX, 0, 12, 6, 416, 156)
-	lbl("Focus (minutes)", 28, 30, 120)
-	num(idFocus, 150, 30)
-	lbl("Short break (min)", 226, 30, 130)
-	num(idShort, 356, 30)
-	lbl("Long break (min)", 28, 62, 120)
-	num(idLong, 150, 62)
-	lbl("Long break every", 226, 62, 130)
-	num(idEvery, 356, 62)
-	c(idAutoBreak, "BUTTON", "Start break automatically when focus ends", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 28, 94, 300, 22)
-	c(idAutoFocus, "BUTTON", "Start next focus automatically after a break", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 28, 118, 300, 22)
-	c(idSound, "BUTTON", "Sound", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 340, 94, 76, 22)
-	c(idApply, "BUTTON", "Save", WS_TABSTOP, 0, 336, 120, 80, 28)
-
-	c(0, "BUTTON", "To-do", BS_GROUPBOX, 0, 12, 170, 416, 304)
-	te := c(idTaskEdit, "EDIT", "", WS_TABSTOP|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 28, 194, 300, 26)
-	sendMsg(te, EM_SETCUEBANNER, 1, up("What do you want to get done?"))
-	c(idAdd, "BUTTON", "Add", WS_TABSTOP|BS_DEFPUSHBUTTON, 0, 336, 193, 80, 28)
-	c(idList, "LISTBOX", "", WS_TABSTOP|WS_VSCROLL|LBS_NOTIFY|LBS_NOINTEGRALHEIGHT, WS_EX_CLIENTEDGE, 28, 228, 388, 196)
-	c(idCurrent, "BUTTON", "Work on this", WS_TABSTOP, 0, 28, 432, 96, 28)
-	c(idDone, "BUTTON", "Done / undo", WS_TABSTOP, 0, 128, 432, 92, 28)
-	c(idDelete, "BUTTON", "Delete", WS_TABSTOP, 0, 224, 432, 92, 28)
-	c(idClearDone, "BUTTON", "Clear done", WS_TABSTOP, 0, 320, 432, 96, 28)
-
-	c(idStats, "STATIC", "", 0, 0, 14, 484, 412, 24)
-
-	loadSettingsIntoPanel()
-	refreshList()
-}
-
-func setChecked(id int, b bool) {
-	v := uintptr(0)
-	if b {
-		v = 1
-	}
-	sendMsg(ctl[id], BM_SETCHECK, v, 0)
-}
-
-func checked(id int) bool { return sendMsg(ctl[id], BM_GETCHECK, 0, 0) == 1 }
-
-func loadSettingsIntoPanel() {
-	setText(ctl[idFocus], strconv.Itoa(cfg.FocusMin))
-	setText(ctl[idShort], strconv.Itoa(cfg.ShortMin))
-	setText(ctl[idLong], strconv.Itoa(cfg.LongMin))
-	setText(ctl[idEvery], strconv.Itoa(cfg.LongEvery))
-	setChecked(idAutoBreak, cfg.AutoBreak)
-	setChecked(idAutoFocus, cfg.AutoFocus)
-	setChecked(idSound, cfg.Sound)
-}
-
-func applySettings() {
-	num := func(id, def int) int {
-		v, err := strconv.Atoi(strings.TrimSpace(getText(ctl[id])))
-		if err != nil {
-			return def
-		}
-		return v
-	}
-	oldFull := cfg.dur(tm.Phase)
-	cfg.FocusMin = num(idFocus, cfg.FocusMin)
-	cfg.ShortMin = num(idShort, cfg.ShortMin)
-	cfg.LongMin = num(idLong, cfg.LongMin)
-	cfg.LongEvery = num(idEvery, cfg.LongEvery)
-	cfg.AutoBreak = checked(idAutoBreak)
-	cfg.AutoFocus = checked(idAutoFocus)
-	cfg.Sound = checked(idSound)
-	cfg.sanitize()
-	// a session that hasn't started yet picks up the new length immediately
-	if !tm.Running && tm.Remaining >= oldFull {
-		tm.Reset(&cfg)
-	}
-	if tm.Cycle >= cfg.LongEvery {
-		tm.Cycle = 0
-	}
-	saveCfg()
-	loadSettingsIntoPanel()
-	invalidate(petHwnd)
-	showAlert("Settings saved!", 3*time.Second)
-}
-
-func refreshList() {
-	if panHwnd == 0 {
-		return
-	}
-	lb := ctl[idList]
-	sel := int(int32(sendMsg(lb, LB_GETCURSEL, 0, 0)))
-	sendMsg(lb, LB_RESETCONTENT, 0, 0)
-	for _, t := range cfg.Tasks {
-		sendMsg(lb, LB_ADDSTRING, 0, up(t.ListText(t.ID == cfg.CurrentTask)))
-	}
-	if sel >= len(cfg.Tasks) {
-		sel = len(cfg.Tasks) - 1
-	}
-	if sel >= 0 {
-		sendMsg(lb, LB_SETCURSEL, uintptr(sel), 0)
-	}
-	updateStats()
-	invalidate(petHwnd)
-}
-
-func updateStats() {
-	cfg.rollStats(now())
-	open := 0
-	for _, t := range cfg.Tasks {
-		if !t.Done {
-			open++
-		}
-	}
-	s := "Today: " + strconv.Itoa(cfg.TodayCount) + " focus sessions (" + strconv.Itoa(cfg.TodayMin) +
-		" min)   ·   " + strconv.Itoa(open) + " open tasks"
-	if s != lastStats {
-		lastStats = s
-		setText(ctl[idStats], s)
-	}
-}
-
-func selected() int { return int(int32(sendMsg(ctl[idList], LB_GETCURSEL, 0, 0))) }
-
-func addTaskFromEdit() {
-	s := strings.TrimSpace(getText(ctl[idTaskEdit]))
-	if s == "" {
-		return
-	}
-	cfg.addTask(s)
-	setText(ctl[idTaskEdit], "")
-	saveCfg()
-	refreshList()
-	sendMsg(ctl[idList], LB_SETCURSEL, uintptr(len(cfg.Tasks)-1), 0)
-	pSetFocus.Call(ctl[idTaskEdit])
-}
-
-func showPanel() {
-	loadSettingsIntoPanel()
-	refreshList()
-	pShowWindow.Call(panHwnd, SW_RESTORE)
-	pShowWindow.Call(panHwnd, SW_SHOW)
-	pSetForegroundWindow.Call(panHwnd)
-	pSetFocus.Call(ctl[idTaskEdit])
-}
-
-func panelProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
-	switch msg {
-	case WM_COMMAND:
-		id, code := int(wp&0xFFFF), int((wp>>16)&0xFFFF)
-		switch id {
-		case IDOK: // Enter key
-			f, _, _ := pGetFocus.Call()
-			if f == ctl[idTaskEdit] {
-				addTaskFromEdit()
-			} else if f == ctl[idList] {
-				cfg.toggleDone(selected())
-				saveCfg()
-				refreshList()
-			} else {
-				applySettings()
-			}
-		case 2: // IDCANCEL (Esc)
-			pShowWindow.Call(hwnd, SW_HIDE)
-		case idApply:
-			applySettings()
-		case idAdd:
-			addTaskFromEdit()
-		case idList:
-			if code == LBN_DBLCLK {
-				cfg.toggleDone(selected())
-				saveCfg()
-				refreshList()
-			}
-		case idCurrent:
-			if i := selected(); i >= 0 && i < len(cfg.Tasks) {
-				cfg.Tasks[i].Done = false
-				cfg.CurrentTask = cfg.Tasks[i].ID
-				saveCfg()
-				refreshList()
-			}
-		case idDone:
-			cfg.toggleDone(selected())
-			saveCfg()
-			refreshList()
-		case idDelete:
-			cfg.deleteTask(selected())
-			saveCfg()
-			refreshList()
-		case idClearDone:
-			cfg.clearDone()
-			saveCfg()
-			refreshList()
-		}
-		return 0
-	case WM_CTLCOLORSTATIC:
-		pSetBkMode.Call(wp, TRANSPARENT)
-		b, _, _ := pGetStockObject.Call(WHITE_BRUSH)
-		return b
-	case WM_CLOSE:
-		pShowWindow.Call(hwnd, SW_HIDE)
-		return 0
-	}
-	r, _, _ := pDefWindowProcW.Call(hwnd, uintptr(msg), wp, lp)
-	return r
 }

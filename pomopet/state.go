@@ -27,10 +27,13 @@ func (p Phase) Label() string {
 }
 
 type Task struct {
-	ID    int64  `json:"id"`
-	Text  string `json:"text"`
-	Done  bool   `json:"done"`
-	Pomos int    `json:"pomos"`
+	ID       int64    `json:"id"`
+	Text     string   `json:"text"`
+	Done     bool     `json:"done"`
+	Pomos    int      `json:"pomos"`
+	Priority Priority `json:"priority"`
+	Date     string   `json:"date"`    // day the task is on now (YYYY-MM-DD)
+	Created  string   `json:"created"` // day it was first recorded under
 }
 
 type Config struct {
@@ -95,12 +98,13 @@ func configPath() string {
 	return filepath.Join(dir, "PomoPet", "config.json")
 }
 
-func loadConfig(path string) Config {
+func loadConfig(path string, today string) Config {
 	c := defaultConfig()
 	if b, err := os.ReadFile(path); err == nil {
 		_ = json.Unmarshal(b, &c)
 	}
 	c.sanitize()
+	c.migrateTasks(today)
 	return c
 }
 
@@ -117,77 +121,6 @@ func saveConfig(path string, c *Config) error {
 		return err
 	}
 	return os.Rename(tmp, path)
-}
-
-// ---- tasks ----
-
-func (c *Config) addTask(text string) {
-	id := time.Now().UnixNano()
-	c.Tasks = append(c.Tasks, Task{ID: id, Text: text})
-	if c.currentTask() == nil {
-		c.CurrentTask = id
-	}
-}
-
-func (c *Config) currentTask() *Task {
-	for i := range c.Tasks {
-		if c.Tasks[i].ID == c.CurrentTask && !c.Tasks[i].Done {
-			return &c.Tasks[i]
-		}
-	}
-	return nil
-}
-
-func (c *Config) toggleDone(i int) {
-	if i < 0 || i >= len(c.Tasks) {
-		return
-	}
-	t := &c.Tasks[i]
-	t.Done = !t.Done
-	if t.Done && t.ID == c.CurrentTask {
-		c.CurrentTask = 0
-		for _, o := range c.Tasks { // move on to the next open task
-			if !o.Done {
-				c.CurrentTask = o.ID
-				break
-			}
-		}
-	}
-}
-
-func (c *Config) deleteTask(i int) {
-	if i < 0 || i >= len(c.Tasks) {
-		return
-	}
-	c.Tasks = append(c.Tasks[:i], c.Tasks[i+1:]...)
-}
-
-func (c *Config) clearDone() {
-	out := c.Tasks[:0]
-	for _, t := range c.Tasks {
-		if !t.Done {
-			out = append(out, t)
-		}
-	}
-	c.Tasks = out
-}
-
-func (t Task) ListText(current bool) string {
-	mark := "○  "
-	if t.Done {
-		mark = "✓  "
-	} else if current {
-		mark = "▶  "
-	}
-	s := mark + t.Text
-	if t.Pomos > 0 {
-		plural := "s"
-		if t.Pomos == 1 {
-			plural = ""
-		}
-		s += fmt.Sprintf("   (%d pomodoro%s)", t.Pomos, plural)
-	}
-	return s
 }
 
 // ---- timer ----
@@ -267,7 +200,7 @@ func (t *Timer) Advance(c *Config, completed bool, now time.Time) Phase {
 }
 
 func (c *Config) rollStats(now time.Time) {
-	d := now.Format("2006-01-02")
+	d := dayKey(now)
 	if c.StatsDate != d {
 		c.StatsDate = d
 		c.TodayCount = 0

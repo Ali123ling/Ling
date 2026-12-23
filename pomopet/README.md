@@ -10,11 +10,22 @@ A small orange pixel buddy sits on your desktop with a speech bubble showing the
 * When a focus session ends you get a sound, a Windows notification, and a jumping pet telling you to take a break.
   The break can start automatically (on by default), and you are reminded again when the break is over.
 * To-do list: add tasks, pick the one you are working on (shown in the bubble), and mark them done.
-  Each task counts the pomodoros spent on it. Today's totals are shown at the bottom of the panel.
+  Each task counts the pomodoros spent on it.
+  * **Drag** a task up or down to reorder it (or select it and press Ctrl+Up / Ctrl+Down; Esc cancels a drag).
+  * **Priorities** are colour coded: red = High, amber = Medium, green = Low. Pick one before adding a task;
+    later, click the coloured label to change it, or right-click the task.
+* Calendar: every task is recorded under the day you add it to. Dots show how many tasks a day has
+  (coloured = open, grey = done). Click a day to see its list, or to plan tasks for it.
+  * **To next day** moves one unfinished task; **Move N unfinished** moves all of them. The original day keeps
+    a "moved to" note, and the task remembers which day it came from.
+  * If tasks from earlier days are still open, the pet tells you and one button brings them to today.
+
+![Tasks, calendar and settings](screenshot.png)
+
 * Pet moods: idle (blinks, looks around), focus (typing on a laptop), break (coffee, happy eyes),
   paused (dozing, "z z"), session finished (jumping).
 
 Settings and tasks are saved to `%APPDATA%\PomoPet\config.json`.
 
 ## Build
-Requires Go 1.21+ on any OS: `./build.sh` produces `PomoPet.exe` (Windows x64, no dependencies).
+Requires Go 1.24+ on any OS: `./build.sh` produces `PomoPet.exe` (Windows x64, no dependencies).
