@@ -172,8 +172,16 @@ func TestSlotFor(t *testing.T) {
 	for _, tc := range [][3]int{ // from, top, slot (rows are 34 high, 5 of them)
 		{4, 34, 1}, {4, 52, 2}, {4, -40, 0}, {4, 136, 4}, {0, 34, 2}, {0, 10, 0}, {0, 500, 5}, {2, 68, 2},
 	} {
-		if got := slotFor(tc[0], tc[1], 34, 5); got != tc[2] {
+		if got := slotFor(tc[0], tc[1], []int{34, 34, 34, 34, 34}); got != tc[2] {
 			t.Errorf("slotFor(%d,%d)=%d want %d", tc[0], tc[1], got, tc[2])
+		}
+	}
+	mixed := []int{34, 100, 34} // the middle task wraps
+	for _, tc := range [][3]int{
+		{0, 40, 0}, {0, 51, 2}, {1, 10, 0}, {1, 40, 1}, {1, 52, 3}, {2, 90, 2}, {2, 80, 1}, {2, 10, 0},
+	} {
+		if got := slotFor(tc[0], tc[1], mixed); got != tc[2] {
+			t.Errorf("mixed slotFor(%d,%d)=%d want %d", tc[0], tc[1], got, tc[2])
 		}
 	}
 }

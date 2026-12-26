@@ -215,13 +215,21 @@ func (c *Config) reorder(id int64, slot int) {
 	c.Tasks[to] = t
 }
 
-// slotFor turns the top edge of a row dragged from index from into a reorder slot.
-func slotFor(from, top, rowH, n int) int {
-	to := clamp((top+rowH/2)/rowH, 0, n-1)
-	if to > from {
-		to++
+// slotFor turns the top edge of a row dragged from index from into a reorder
+// slot: the row passes a neighbour once it covers more than half of it.
+func slotFor(from, top int, heights []int) int {
+	slot, y := from, 0
+	for i, h := range heights {
+		mid := y + h/2
+		if i < from && top < mid {
+			return i
+		}
+		if i > from && top+heights[from] > mid {
+			slot = i + 1
+		}
+		y += h
 	}
-	return to
+	return slot
 }
 
 // moveTasks moves the open tasks that match to the end of another day's list.

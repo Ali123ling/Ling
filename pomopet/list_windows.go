@@ -1,13 +1,15 @@
 package main
 
 import (
+	"math"
+	"syscall"
 	"unsafe"
 )
 
 // The to-do list: one coloured row per task, reordered by dragging.
 
 const (
-	rowH    = 34 // 96-DPI units
+	rowH    = 34 // height of a one-line row, 96-DPI units
 	pillW   = 58
 	dragTmr = 7 // scrolls the list while a drag is held near its edge
 )
@@ -15,6 +17,9 @@ const (
 type listRow struct {
 	id    int64
 	ghost bool // recorded here originally, since moved to another day
+	top   int  // position in the unscrolled list
+	h     int  // taller than rowH when the text wraps
+	textH int  // height of the wrapped text, 0 if it fits on one line
 }
 
 var (
@@ -60,8 +65,92 @@ func refreshRows() {
 	for _, i := range cfg.movedAway(viewDay) {
 		rows = append(rows, listRow{id: cfg.Tasks[i].ID, ghost: true})
 	}
+	layoutRows()
 	scrollTo(listTop)
 	enableRowButtons()
+}
+
+// rowText returns what a row shows next to the task's text, and the left and
+// right edges available to the text once it wraps and the note moves below it.
+func rowText(r *listRow, t *Task, w int) (note string, left, right int) {
+	left, right = 48, w-8-pillW-8
+	if r.ghost {
+		return "moved to " + shortDay(t.Date), left, right
+	}
+	if t.ID == cfg.CurrentTask && !t.Done {
+		left += 42 // the NOW tag
+	}
+	return metaText(t), left, right
+}
+
+// layoutRows gives every row its height: one line if the text and its note fit
+// side by side, otherwise as many lines as the text needs.
+func layoutRows() {
+	dc, _, _ := pGetDC.Call(ctl[idList])
+	defer pReleaseDC.Call(ctl[idList], dc)
+	for pass := 0; pass < 2; pass++ {
+		w, _ := listSize()
+		y := 0
+		for i := range rows {
+			r := &rows[i]
+			r.top, r.h, r.textH = y, rowH, 0
+			if k := cfg.find(r.id); k >= 0 {
+				t := &cfg.Tasks[k]
+				note, left, right := rowText(r, t, w)
+				room := right - left
+				if note != "" {
+					room -= textWidth(dc, note, uiSmall) + 16
+				}
+				if textWidth(dc, t.Text, uiFont) > room {
+					r.textH = wrapText(dc, t.Text, uiFont, 0, left, 0, right, true)
+					r.h = r.textH + 16
+					if note != "" {
+						r.h += 18
+					}
+					r.h = max(r.h, rowH)
+				}
+			}
+			y += r.h
+		}
+		scrollTo(listTop)
+		if w2, _ := listSize(); w2 == w { // else the scroll bar came or went
+			break
+		}
+	}
+}
+
+// wrapText draws text over several lines (or only measures it) and returns its
+// height. Coordinates are in 96-DPI units.
+func wrapText(dc uintptr, s string, font uintptr, color uint32, l, t, r int, measure bool) int {
+	old, _, _ := pSelectObject.Call(dc, font)
+	pSetTextColor.Call(dc, rgb(color))
+	rc := RECT{int32(sc(l)), int32(sc(t)), int32(sc(r)), int32(sc(t + 10000))}
+	flags := uintptr(DT_WORDBREAK | DT_EDITCONTROL | DT_NOPREFIX)
+	if measure {
+		flags |= DT_CALCRECT
+	}
+	ws, _ := syscall.UTF16FromString(s)
+	h, _, _ := pDrawTextW.Call(dc, uintptr(unsafe.Pointer(&ws[0])), uintptr(len(ws)-1), uintptr(unsafe.Pointer(&rc)), flags)
+	pSelectObject.Call(dc, old)
+	return int(math.Ceil(float64(int32(h)) / scale))
+}
+
+// rowAt returns the index of the row at height y of the unscrolled list, or -1.
+func rowAt(y int) int {
+	for i, r := range rows {
+		if y >= r.top && y < r.top+r.h {
+			return i
+		}
+	}
+	return -1
+}
+
+func rowsHeight() int {
+	if len(rows) == 0 {
+		return 0
+	}
+	last := rows[len(rows)-1]
+	return last.top + last.h
 }
 
 func enableRowButtons() {
@@ -75,7 +164,7 @@ func enableRowButtons() {
 
 func scrollTo(top int) {
 	_, h := listSize()
-	total := len(rows) * rowH
+	total := rowsHeight()
 	listTop = clamp(top, 0, max(0, total-h))
 	si := SCROLLINFO{Mask: SIF_RANGE | SIF_PAGE | SIF_POS, Max: int32(max(0, total-1)), Page: uint32(h), Pos: int32(listTop)}
 	si.CbSize = uint32(unsafe.Sizeof(si))
@@ -98,25 +187,35 @@ func revealSelected() {
 		return
 	}
 	_, h := listSize()
-	if i*rowH < listTop {
-		scrollTo(i * rowH)
-	} else if (i+1)*rowH > listTop+h {
-		scrollTo((i+1)*rowH - h)
+	top, bottom := rows[i].top, rows[i].top+rows[i].h
+	if top < listTop || bottom-top > h {
+		scrollTo(top)
+	} else if bottom > listTop+h {
+		scrollTo(bottom - h)
 	}
 	invalidate(ctl[idList])
 	enableRowButtons()
 }
 
-// dropSlot is the gap the dragged row would land in: it takes over whichever
-// row position it overlaps most. Gaps are counted with the row still in place.
-func dropSlot() int {
-	from := 0
+// dragRow is the row being dragged.
+func dragRow() (int, listRow) {
 	for i, r := range rows {
-		if r.id == drag.id {
-			from = i
+		if r.id == drag.id && !r.ghost {
+			return i, r
 		}
 	}
-	return slotFor(from, drag.y-drag.grabOff+listTop, rowH, taskRows())
+	return 0, listRow{}
+}
+
+// dropSlot is the gap the dragged row would land in, counted with the row
+// still in place.
+func dropSlot() int {
+	from, _ := dragRow()
+	heights := make([]int, taskRows())
+	for i := range heights {
+		heights[i] = rows[i].h
+	}
+	return slotFor(from, drag.y-drag.grabOff+listTop, heights)
 }
 
 func cancelDrag() {
@@ -136,27 +235,32 @@ func paintList(dc uintptr) {
 		drawText(dc, "No tasks recorded on this day", uiFont, cMuted, 0, h/2-24, w, h/2-4, DT_CENTER)
 		drawText(dc, "Add one above. Drag tasks to reorder them.", uiSmall, cMuted, 0, h/2-2, w, h/2+18, DT_CENTER)
 	}
-	for i, r := range rows {
-		y := i*rowH - listTop
-		if y+rowH <= 0 || y >= h {
+	for _, r := range rows {
+		y := r.top - listTop
+		if y+r.h <= 0 || y >= h {
 			continue
 		}
 		if drag.moving && r.id == drag.id && !r.ghost {
-			fill(dc, 0, sc(y), sc(w), sc(rowH), 0xF1EEEA) // the hole it came from
+			fill(dc, 0, sc(y), sc(w), sc(r.h), 0xF1EEEA) // the hole it came from
 			continue
 		}
 		paintRow(dc, r, y, w)
 	}
 	if drag.moving {
-		ly := clamp(dropSlot()*rowH-listTop, 1, h-2)
+		gap := rowsHeight()
+		if s := dropSlot(); s < len(rows) {
+			gap = rows[s].top
+		}
+		ly := clamp(gap-listTop, 1, h-2)
 		fill(dc, 0, sc(ly)-sc(1), sc(w), sc(3), cAccent)
 		y := drag.y - drag.grabOff
-		paintRow(dc, listRow{id: drag.id}, y, w)
-		frame(dc, 0, sc(y), sc(w), sc(rowH), cAccent)
+		_, r := dragRow()
+		paintRow(dc, r, y, w)
+		frame(dc, 0, sc(y), sc(w), sc(r.h), cAccent)
 	}
 	if hasFocus(ctl[idList]) && !drag.moving {
 		if i := selIndex(); i >= 0 {
-			frame(dc, 0, sc(i*rowH-listTop), sc(w), sc(rowH-1), cInk)
+			frame(dc, 0, sc(rows[i].top-listTop), sc(w), sc(rows[i].h-1), cInk)
 		} else {
 			frame(dc, 0, 0, sc(w), sc(h), cAccent)
 		}
@@ -169,11 +273,20 @@ func paintRow(dc uintptr, r listRow, y, w int) {
 		return
 	}
 	t := &cfg.Tasks[i]
+	note, left, right := rowText(&r, t, w)
+	text := func(font uintptr, ink uint32) {
+		if r.textH > 0 {
+			wrapText(dc, t.Text, font, ink, left, y+8, right, false)
+			drawText(dc, note, uiSmall, cMuted, left, y+8+r.textH, right, y+8+r.textH+18, DT_LEFT)
+			return
+		}
+		drawText(dc, t.Text, font, ink, left, y, right, y+rowH, DT_LEFT)
+		drawText(dc, note, uiSmall, cMuted, left, y, right, y+rowH, DT_RIGHT)
+	}
 	if r.ghost {
-		fill(dc, 0, sc(y), sc(w), sc(rowH), 0xFFFFFF)
-		drawText(dc, t.Text, uiFont, cMuted, 46, y, w-138, y+rowH, DT_LEFT)
-		drawText(dc, "moved to "+shortDay(t.Date), uiSmall, cMuted, w-134, y, w-10, y+rowH, DT_RIGHT)
-		fill(dc, 0, sc(y+rowH)-1, sc(w), 1, cLine)
+		fill(dc, 0, sc(y), sc(w), sc(r.h), 0xFFFFFF)
+		text(uiFont, cMuted)
+		fill(dc, 0, sc(y+r.h)-1, sc(w), 1, cLine)
 		return
 	}
 	strong, tint := t.Priority.Colors()
@@ -181,8 +294,8 @@ func paintRow(dc uintptr, r listRow, y, w int) {
 	if t.Done {
 		ink, font, bg = cMuted, uiStrike, 0xFFFFFF
 	}
-	fill(dc, 0, sc(y), sc(w), sc(rowH), bg)
-	fill(dc, 0, sc(y), sc(5), sc(rowH), strong)
+	fill(dc, 0, sc(y), sc(w), sc(r.h), bg)
+	fill(dc, 0, sc(y), sc(5), sc(r.h), strong)
 	for g := 0; g < 6; g++ { // drag grip
 		fill(dc, sc(10+(g%2)*4), sc(y+12+(g/2)*4), sc(2), sc(2), 0x9A928A)
 	}
@@ -192,22 +305,14 @@ func paintRow(dc uintptr, r listRow, y, w int) {
 	if t.Done {
 		fill(dc, sc(28), sc(y+13), sc(8), sc(8), cMuted)
 	}
-	x := 48
 	if t.ID == cfg.CurrentTask && !t.Done {
-		pill(dc, x, y+8, x+36, y+26, cDeep)
-		drawText(dc, "NOW", fLabel, 0xFFFFFF, x, y+8, x+36, y+26, DT_CENTER)
-		x += 42
+		pill(dc, 48, y+8, 84, y+26, cDeep)
+		drawText(dc, "NOW", fLabel, 0xFFFFFF, 48, y+8, 84, y+26, DT_CENTER)
 	}
-	right := w - 8 - pillW
-	if m := metaText(t); m != "" {
-		mw := textWidth(dc, m, uiSmall) + 4
-		drawText(dc, m, uiSmall, cMuted, right-8-mw, y, right-8, y+rowH, DT_RIGHT)
-		right -= mw + 8
-	}
-	drawText(dc, t.Text, font, ink, x, y, right-8, y+rowH, DT_LEFT)
+	text(font, ink)
 	pill(dc, w-8-pillW, y+7, w-8, y+27, strong)
 	drawText(dc, t.Priority.Label(), uiSmall, 0xFFFFFF, w-8-pillW, y+7, w-8, y+27, DT_CENTER)
-	fill(dc, 0, sc(y+rowH)-1, sc(w), 1, cLine)
+	fill(dc, 0, sc(y+r.h)-1, sc(w), 1, cLine)
 }
 
 func setPriority(id int64, p Priority) {
@@ -270,8 +375,7 @@ func listProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		x, y := mouseXY(lp)
 		w, _ := listSize()
 		selID = 0
-		i := (y + listTop) / rowH
-		if i < len(rows) && !rows[i].ghost {
+		if i := rowAt(y + listTop); i >= 0 && !rows[i].ghost {
 			selID = rows[i].id
 		}
 		revealSelected()
@@ -289,7 +393,7 @@ func listProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		default:
 			drag.active, drag.moving, drag.id = true, false, selID
 			drag.startY, drag.y = y, y
-			drag.grabOff = y + listTop - selIndex()*rowH
+			drag.grabOff = y + listTop - rows[selIndex()].top
 			pSetCapture.Call(hwnd)
 		}
 		return 0
