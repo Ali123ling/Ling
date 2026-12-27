@@ -57,6 +57,8 @@ var (
 	pSetProcessDPIAware         = user32.NewProc("SetProcessDPIAware")
 	pIsWindowVisible            = user32.NewProc("IsWindowVisible")
 	pGetDoubleClickTime         = user32.NewProc("GetDoubleClickTime")
+	pMonitorFromWindow          = user32.NewProc("MonitorFromWindow")
+	pGetMonitorInfoW            = user32.NewProc("GetMonitorInfoW")
 	pGetClientRect              = user32.NewProc("GetClientRect")
 	pSetScrollInfo              = user32.NewProc("SetScrollInfo")
 	pGetScrollInfo              = user32.NewProc("GetScrollInfo")
@@ -257,6 +259,13 @@ type SCROLLINFO struct {
 
 type POINT struct{ X, Y int32 }
 type RECT struct{ L, T, R, B int32 }
+
+type MONITORINFO struct {
+	CbSize  uint32
+	Monitor RECT
+	Work    RECT
+	Flags   uint32
+}
 
 type MSG struct {
 	Hwnd    uintptr

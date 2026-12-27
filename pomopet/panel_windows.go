@@ -7,9 +7,9 @@ import (
 	"unsafe"
 )
 
-// The panel: calendar and timer settings on the left, the selected day's
-// to-do list on the right. The calendar, the list and the priority picker are
-// small custom-drawn child windows.
+// The panel: a collapsible side bar with the calendar and timer settings, the
+// selected day's main tasks, and the subtasks of the selected task next to
+// them. The calendar, lists and priority picker are custom-drawn child windows.
 
 const (
 	idFocus     = 101
@@ -35,8 +35,19 @@ const (
 	idHeading   = 303
 	idToday     = 304
 	idOverdue   = 305
+	idSide      = 306
+	idPrevDay   = 307
+	idNextView  = 308
+	idSubHead   = 401
+	idSubEdit   = 402
+	idSubAdd    = 403
+	idSubList   = 404
+	idSubStart  = 405
+	idSubDone   = 406
+	idSubDelete = 407
 
-	panW, panH   = 780, 546
+	panW, panH   = 1096, 546
+	sideW        = 316 // what hiding the calendar side bar saves
 	calW, calH   = 300, 262
 	calHead      = 34 // month title
 	calWeek      = 20 // weekday names
@@ -61,7 +72,16 @@ var (
 	viewDay   string // day shown in the list and selected in the calendar
 	weekStart int
 	newPrio   = PrioMedium
+
+	placed []placedCtl
 )
+
+// placedCtl remembers where a control goes, so the side bar can collapse.
+type placedCtl struct {
+	hwnd       uintptr
+	x, y, w, h int
+	side       bool // part of the side bar
+}
 
 func createPanel() {
 	uiFont = mkFont(14, 400)
@@ -69,6 +89,7 @@ func createPanel() {
 	uiSmall = mkFont(12, 400)
 	uiStrike = mkFontEx(14, 400, 1)
 	viewDay = today
+	initLists()
 	var loc [4]uint16
 	pGetLocaleInfoW.Call(LOCALE_USER_DEFAULT, LOCALE_IFIRSTDAYOFWEEK, uintptr(unsafe.Pointer(&loc[0])), 4)
 	if loc[0] >= '0' && loc[0] <= '6' {
@@ -81,60 +102,107 @@ func createPanel() {
 	registerClass("PomoPetPick", syscall.NewCallback(pickProc), 0, 0)
 	registerClass("PomoPetList", syscall.NewCallback(listProc), CS_DBLCLKS, 0)
 
-	style := uintptr(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
-	rc := RECT{0, 0, int32(sc(panW)), int32(sc(panH))}
-	pAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), style, 0, WS_EX_CONTROLPARENT)
-	panHwnd, _, _ = pCreateWindowExW.Call(WS_EX_CONTROLPARENT, up("PomoPetPanel"), up(appName+" — Tasks, Calendar & Settings"), style,
-		0x80000000, 0x80000000, uintptr(rc.R-rc.L), uintptr(rc.B-rc.T), 0, 0, hInst, 0) // CW_USEDEFAULT
+	panHwnd, _, _ = pCreateWindowExW.Call(WS_EX_CONTROLPARENT, up("PomoPetPanel"), up(appName+" — Tasks, Calendar & Settings"), panStyle,
+		0x80000000, 0x80000000, 100, 100, 0, 0, hInst, 0) // CW_USEDEFAULT; sized by layoutPanel
 
+	side := false
 	c := func(id int, class, text string, style uint32, ex uintptr, x, y, w, h int) uintptr {
 		hw, _, _ := pCreateWindowExW.Call(ex, up(class), up(text), uintptr(WS_CHILD|WS_VISIBLE|style),
 			scu(x), scu(y), scu(w), scu(h), panHwnd, uintptr(id), hInst, 0)
 		sendMsg(hw, WM_SETFONT, uiFont, 1)
+		placed = append(placed, placedCtl{hw, x, y, w, h, side})
 		if id > 0 {
 			ctl[id] = hw
 		}
 		return hw
 	}
 	num := func(id int, label string, x int) {
-		c(0, "STATIC", label, 0, 0, x, 336, 88, 18)
-		c(id, "EDIT", "", WS_TABSTOP|ES_NUMBER|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, x, 355, 60, 24)
+		c(0, "STATIC", label, 0, 0, x, 312, 88, 18)
+		c(id, "EDIT", "", WS_TABSTOP|ES_NUMBER|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, x, 331, 60, 24)
 	}
 
-	// right: the to-do list (created first so Tab starts here)
-	sendMsg(c(idHeading, "STATIC", "", 0, 0, 328, 13, 340, 24), WM_SETFONT, uiBold, 1)
-	c(idToday, "BUTTON", "Go to today", WS_TABSTOP, 0, 672, 10, 96, 26)
-	te := c(idTaskEdit, "EDIT", "", WS_TABSTOP|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 328, 44, 352, 26)
-	sendMsg(te, EM_SETCUEBANNER, 1, up("What do you want to get done?"))
-	c(idAdd, "BUTTON", "Add", WS_TABSTOP|BS_DEFPUSHBUTTON, 0, 688, 43, 80, 28)
-	c(idPick, "PomoPetPick", "", WS_TABSTOP, 0, 328, 76, pickW, pickH)
-	c(idList, "PomoPetList", "", WS_TABSTOP|WS_VSCROLL|WS_BORDER, 0, 328, 110, 440, 324)
-	c(idCurrent, "BUTTON", "Work on this", WS_TABSTOP, 0, 328, 442, 94, 28)
-	c(idDone, "BUTTON", "Done / undo", WS_TABSTOP, 0, 427, 442, 94, 28)
-	c(idNextDay, "BUTTON", "To next day", WS_TABSTOP, 0, 526, 442, 94, 28)
-	c(idDelete, "BUTTON", "Delete", WS_TABSTOP, 0, 625, 442, 60, 28)
-	c(idClearDone, "BUTTON", "Clear done", WS_TABSTOP, 0, 690, 442, 78, 28)
-	c(idMoveAll, "BUTTON", "", WS_TABSTOP, 0, 328, 476, 440, 28)
+	// top bar
+	c(idSide, "BUTTON", "", WS_TABSTOP, 0, 328, 10, 104, 26)
+	c(idPrevDay, "BUTTON", "<", WS_TABSTOP, 0, 440, 10, 28, 26)
+	c(idNextView, "BUTTON", ">", WS_TABSTOP, 0, 472, 10, 28, 26)
+	sendMsg(c(idHeading, "STATIC", "", 0, 0, 510, 13, 380, 24), WM_SETFONT, uiBold, 1)
+	c(idToday, "BUTTON", "Go to today", WS_TABSTOP, 0, 984, 10, 100, 26)
 
-	// left: calendar and timer
+	// main tasks
+	te := c(idTaskEdit, "EDIT", "", WS_TABSTOP|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 328, 44, 340, 26)
+	sendMsg(te, EM_SETCUEBANNER, 1, up("Add a main task"))
+	c(idAdd, "BUTTON", "Add", WS_TABSTOP|BS_DEFPUSHBUTTON, 0, 676, 43, 72, 28)
+	c(idPick, "PomoPetPick", "", WS_TABSTOP, 0, 328, 76, pickW, pickH)
+	c(idList, "PomoPetList", "", WS_TABSTOP|WS_VSCROLL|WS_BORDER, 0, 328, 110, 420, 324)
+	c(idCurrent, "BUTTON", "Work on this", WS_TABSTOP, 0, 328, 442, 92, 28)
+	c(idDone, "BUTTON", "Done / undo", WS_TABSTOP, 0, 424, 442, 88, 28)
+	c(idNextDay, "BUTTON", "To next day", WS_TABSTOP, 0, 516, 442, 88, 28)
+	c(idDelete, "BUTTON", "Delete", WS_TABSTOP, 0, 608, 442, 56, 28)
+	c(idClearDone, "BUTTON", "Clear done", WS_TABSTOP, 0, 668, 442, 80, 28)
+	c(idMoveAll, "BUTTON", "", WS_TABSTOP, 0, 328, 476, 420, 28)
+
+	// subtasks of the selected task
+	sendMsg(c(idSubHead, "STATIC", "", 0, 0, 764, 48, 320, 24), WM_SETFONT, uiBold, 1)
+	se := c(idSubEdit, "EDIT", "", WS_TABSTOP|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 764, 76, 240, 26)
+	sendMsg(se, EM_SETCUEBANNER, 1, up("Break it down: add a subtask"))
+	c(idSubAdd, "BUTTON", "Add", WS_TABSTOP, 0, 1012, 75, 72, 28)
+	c(idSubList, "PomoPetList", "", WS_TABSTOP|WS_VSCROLL|WS_BORDER, 0, 764, 110, 320, 324)
+	c(idSubStart, "BUTTON", "Start / pause", WS_TABSTOP, 0, 764, 442, 112, 28)
+	c(idSubDone, "BUTTON", "Done / undo", WS_TABSTOP, 0, 882, 442, 112, 28)
+	c(idSubDelete, "BUTTON", "Delete", WS_TABSTOP, 0, 1000, 442, 84, 28)
+	c(idOverdue, "BUTTON", "", WS_TABSTOP, 0, 764, 476, 320, 28)
+	c(idStats, "STATIC", "", 0, 0, 330, 516, 740, 22)
+
+	// side bar: calendar and timer
+	side = true
 	c(idCal, "PomoPetCal", "", WS_TABSTOP, 0, 12, 10, calW, calH)
-	c(idOverdue, "BUTTON", "", WS_TABSTOP, 0, 12, 278, 300, 28)
-	c(0, "BUTTON", "Timer (minutes)", BS_GROUPBOX, 0, 12, 314, 300, 190)
+	c(0, "BUTTON", "Timer (minutes)", BS_GROUPBOX, 0, 12, 290, 300, 190)
 	num(idFocus, "Focus", 26)
 	num(idShort, "Short break", 118)
 	num(idLong, "Long break", 210)
-	c(0, "STATIC", "Long break after", 0, 0, 26, 391, 122, 20)
-	c(idEvery, "EDIT", "", WS_TABSTOP|ES_NUMBER|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 150, 387, 40, 24)
-	c(0, "STATIC", "focus sessions", 0, 0, 196, 391, 110, 20)
-	c(idAutoBreak, "BUTTON", "Start break automatically", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 26, 418, 270, 22)
-	c(idAutoFocus, "BUTTON", "Start next focus automatically", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 26, 441, 270, 22)
-	c(idSound, "BUTTON", "Sound", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 26, 466, 90, 22)
-	c(idApply, "BUTTON", "Save", WS_TABSTOP, 0, 216, 466, 82, 28)
+	c(0, "STATIC", "Long break after", 0, 0, 26, 367, 122, 20)
+	c(idEvery, "EDIT", "", WS_TABSTOP|ES_NUMBER|ES_AUTOHSCROLL, WS_EX_CLIENTEDGE, 150, 363, 40, 24)
+	c(0, "STATIC", "focus sessions", 0, 0, 196, 367, 110, 20)
+	c(idAutoBreak, "BUTTON", "Start break automatically", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 26, 394, 270, 22)
+	c(idAutoFocus, "BUTTON", "Start next focus automatically", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 26, 417, 270, 22)
+	c(idSound, "BUTTON", "Sound", BS_AUTOCHECKBOX|WS_TABSTOP, 0, 26, 442, 90, 22)
+	c(idApply, "BUTTON", "Save", WS_TABSTOP, 0, 216, 442, 82, 28)
 
-	c(idStats, "STATIC", "", 0, 0, 14, 516, 752, 22)
-
+	layoutPanel()
 	loadSettingsIntoPanel()
 	refreshPanel()
+}
+
+const panStyle = uintptr(WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX)
+
+// layoutPanel shows or hides the side bar and fits the window to what is left.
+func layoutPanel() {
+	shift, label, cmd := 0, "Hide calendar", uintptr(SW_SHOW)
+	if cfg.HideCal {
+		shift, label, cmd = sideW, "Show calendar", SW_HIDE
+	}
+	setText(ctl[idSide], label)
+	for _, p := range placed {
+		if p.side {
+			pShowWindow.Call(p.hwnd, cmd)
+		} else {
+			pSetWindowPos.Call(p.hwnd, 0, scu(p.x-shift), scu(p.y), 0, 0, SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE)
+		}
+	}
+	rc := RECT{0, 0, int32(sc(panW - shift)), int32(sc(panH))}
+	pAdjustWindowRectEx.Call(uintptr(unsafe.Pointer(&rc)), panStyle, 0, WS_EX_CONTROLPARENT)
+	w, h := rc.R-rc.L, rc.B-rc.T
+
+	// growing must not push the window off its screen
+	pos := windowRect(panHwnd)
+	mon, _, _ := pMonitorFromWindow.Call(panHwnd, 2 /*MONITOR_DEFAULTTONEAREST*/)
+	mi := MONITORINFO{CbSize: uint32(unsafe.Sizeof(MONITORINFO{}))}
+	if ok, _, _ := pGetMonitorInfoW.Call(mon, uintptr(unsafe.Pointer(&mi))); ok != 0 {
+		pos.L = max(mi.Work.L, min(pos.L, mi.Work.R-w))
+		pos.T = max(mi.Work.T, min(pos.T, mi.Work.B-h))
+	}
+	pSetWindowPos.Call(panHwnd, 0, uintptr(pos.L), uintptr(pos.T), uintptr(w), uintptr(h), SWP_NOZORDER|SWP_NOACTIVATE)
+	invalidate(panHwnd)
 }
 
 func plural(n int, one string) string {
@@ -206,7 +274,7 @@ func refreshPanel() {
 	late := cfg.overdue(today)
 	show(idOverdue, late > 0)
 	setText(ctl[idOverdue], "Bring "+strconv.Itoa(late)+" unfinished from earlier to today")
-	refreshRows()
+	refreshLists()
 	invalidate(ctl[idCal])
 	updateStats()
 	invalidate(petHwnd)
@@ -219,10 +287,10 @@ func changed() {
 
 func setViewDay(day string) {
 	if day != viewDay {
-		cancelDrag()
+		cancelDrags()
 		viewDay = day
-		selID = 0
-		listTop = 0
+		taskList.sel, taskList.scroll = 0, 0
+		selectDefault()
 	}
 	refreshPanel()
 }
@@ -257,22 +325,15 @@ func addTaskFromEdit() {
 	if s == "" {
 		return
 	}
-	selID = cfg.addTask(s, viewDay, newPrio, today)
+	taskList.sel = cfg.addTask(s, viewDay, newPrio, today)
 	setText(ctl[idTaskEdit], "")
 	changed()
-	revealSelected()
+	taskList.reveal()
 	pSetFocus.Call(ctl[idTaskEdit])
 }
 
-func workOn(id int64) {
-	if i := cfg.find(id); i >= 0 {
-		cfg.Tasks[i].Done = false
-		cfg.CurrentTask = id
-		changed()
-	}
-}
-
 func showPanel() {
+	selectDefault()
 	loadSettingsIntoPanel()
 	refreshPanel()
 	pShowWindow.Call(panHwnd, SW_RESTORE)
@@ -344,7 +405,7 @@ func panelProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 		b, _, _ := pGetStockObject.Call(WHITE_BRUSH)
 		return b
 	case WM_CLOSE:
-		cancelDrag()
+		cancelDrags()
 		pShowWindow.Call(hwnd, SW_HIDE)
 		return 0
 	}
@@ -359,16 +420,21 @@ func onCommand(hwnd uintptr, id int) {
 		switch f {
 		case ctl[idTaskEdit], ctl[idPick]:
 			addTaskFromEdit()
-		case ctl[idList]:
-			cfg.toggleDone(selID, today)
-			changed()
+		case ctl[idSubEdit]:
+			addSubFromEdit()
+		case ctl[idList], ctl[idSubList]:
+			l := taskList
+			if f == ctl[idSubList] {
+				l = subList
+			}
+			if l.sel != 0 {
+				l.toggle(l.sel)
+			}
 		case ctl[idFocus], ctl[idShort], ctl[idLong], ctl[idEvery]:
 			applySettings()
 		}
 	case 2: // IDCANCEL (Esc)
-		if drag.active {
-			cancelDrag()
-		} else {
+		if !cancelDrags() {
 			pShowWindow.Call(hwnd, SW_HIDE)
 		}
 	case idApply:
@@ -376,19 +442,19 @@ func onCommand(hwnd uintptr, id int) {
 	case idAdd:
 		addTaskFromEdit()
 	case idCurrent:
-		workOn(selID)
+		cfg.setCurrent(taskList.sel, 0, today)
+		changed()
 	case idDone:
-		cfg.toggleDone(selID, today)
+		cfg.toggleDone(taskList.sel, today)
 		changed()
 	case idDelete:
-		cfg.deleteTask(selID, today)
-		selID = 0
+		cfg.deleteTask(taskList.sel, today)
 		changed()
 	case idClearDone:
 		cfg.clearDone(viewDay)
 		changed()
 	case idNextDay:
-		cfg.moveOne(selID, addDays(viewDay, 1), today)
+		cfg.moveOne(taskList.sel, addDays(viewDay, 1), today)
 		changed()
 	case idMoveAll:
 		cfg.moveOpen(viewDay, addDays(viewDay, 1), today)
@@ -399,8 +465,23 @@ func onCommand(hwnd uintptr, id int) {
 		setViewDay(today)
 	case idToday:
 		setViewDay(today)
+	case idPrevDay:
+		setViewDay(addDays(viewDay, -1))
+	case idNextView:
+		setViewDay(addDays(viewDay, 1))
+	case idSide:
+		cfg.HideCal = !cfg.HideCal
+		saveCfg()
+		layoutPanel()
+	case idSubAdd:
+		addSubFromEdit()
+	case idSubStart:
+		startSub(subList.sel)
+	case idSubDone:
+		subList.toggle(subList.sel)
+	case idSubDelete:
+		subList.remove(subList.sel)
 	}
-	enableRowButtons()
 }
 
 // ---- drawing helpers ----
@@ -615,15 +696,4 @@ func pickProc(hwnd uintptr, msg uint32, wp, lp uintptr) uintptr {
 	}
 	r, _, _ := pDefWindowProcW.Call(hwnd, uintptr(msg), wp, lp)
 	return r
-}
-
-func metaText(t *Task) string {
-	var s []string
-	if t.Created != t.Date {
-		s = append(s, "from "+shortDay(t.Created))
-	}
-	if t.Pomos > 0 {
-		s = append(s, plural(t.Pomos, "pomodoro"))
-	}
-	return strings.Join(s, " · ")
 }

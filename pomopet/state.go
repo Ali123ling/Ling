@@ -26,6 +26,14 @@ func (p Phase) Label() string {
 	return "FOCUS"
 }
 
+// Subtask is one step of a main task.
+type Subtask struct {
+	ID    int64  `json:"id"`
+	Text  string `json:"text"`
+	Done  bool   `json:"done"`
+	Pomos int    `json:"pomos"`
+}
+
 type Task struct {
 	ID       int64    `json:"id"`
 	Text     string   `json:"text"`
@@ -34,6 +42,8 @@ type Task struct {
 	Priority Priority `json:"priority"`
 	Date     string   `json:"date"`    // day the task is on now (YYYY-MM-DD)
 	Created  string   `json:"created"` // day it was first recorded under
+
+	Subs []Subtask `json:"subs,omitempty"`
 }
 
 type Config struct {
@@ -50,6 +60,8 @@ type Config struct {
 	HasPos      bool   `json:"hasPos"`
 	Tasks       []Task `json:"tasks"`
 	CurrentTask int64  `json:"currentTask"`
+	CurrentSub  int64  `json:"currentSub"` // subtask of CurrentTask being worked on, or 0
+	HideCal     bool   `json:"hideCal"`
 	StatsDate   string `json:"statsDate"`
 	TodayCount  int    `json:"todayCount"`
 	TodayMin    int    `json:"todayMin"`
@@ -182,7 +194,9 @@ func (t *Timer) Advance(c *Config, completed bool, now time.Time) Phase {
 			c.rollStats(now)
 			c.TodayCount++
 			c.TodayMin += c.FocusMin
-			if ct := c.currentTask(); ct != nil {
+			if s := c.currentSub(); s != nil {
+				s.Pomos++
+			} else if ct := c.currentTask(); ct != nil {
 				ct.Pomos++
 			}
 			t.Cycle++

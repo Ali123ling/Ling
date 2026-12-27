@@ -54,6 +54,8 @@ var (
 	tm       Timer
 	appStart = time.Now()
 
+	shownTimer [3]bool // running, focus, part-way: as last shown in the panel
+
 	alertMsg   string
 	alertUntil time.Time
 
@@ -320,6 +322,10 @@ func onTick() {
 	trayTip()
 	if panHwnd != 0 && visible(panHwnd) {
 		updateStats()
+		if s := [3]bool{tm.Running, tm.Phase == PhaseFocus, tm.Remaining < cfg.dur(tm.Phase)}; s != shownTimer {
+			shownTimer = s // the subtask's Start button says Pause / Resume
+			refreshSubs()
+		}
 	}
 }
 
@@ -490,6 +496,8 @@ func drawBubble(dc uintptr, n time.Time) {
 		line = "Click me to start your break"
 	case idle && cfg.currentTask() == nil:
 		line = "Click: start · Right-click: menu"
+	case cfg.currentSub() != nil && tm.Phase == PhaseFocus:
+		line = "Now: " + cfg.currentSub().Text
 	case cfg.currentTask() != nil && tm.Phase == PhaseFocus:
 		line = "Now: " + cfg.currentTask().Text
 	case tm.Phase != PhaseFocus:

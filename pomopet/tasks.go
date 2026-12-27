@@ -137,10 +137,7 @@ func (c *Config) openCount(day string) (n int) {
 }
 
 func (c *Config) addTask(text, day string, p Priority, today string) int64 {
-	id := time.Now().UnixNano()
-	for c.find(id) >= 0 { // the clock may not tick between two calls
-		id++
-	}
+	id := c.newID()
 	c.Tasks = append(c.Tasks, Task{ID: id, Text: text, Priority: p, Date: day, Created: day})
 	c.fixCurrent(today)
 	return id
@@ -153,20 +150,160 @@ func (c *Config) currentTask() *Task {
 	return nil
 }
 
-// fixCurrent picks today's first open task when there is no usable current one
-// (finished, deleted, or put off to a later day).
-func (c *Config) fixCurrent(today string) {
-	if t := c.currentTask(); t != nil && t.Date <= today {
+// currentSub is the subtask the timer is running for, if the current task has
+// been broken down and still has open steps.
+func (c *Config) currentSub() *Subtask {
+	if t := c.currentTask(); t != nil {
+		if s := t.sub(c.CurrentSub); s != nil && !s.Done {
+			return s
+		}
+	}
+	return nil
+}
+
+// setCurrent chooses what to work on. With sub 0, a task that has been broken
+// down starts at its first open subtask.
+func (c *Config) setCurrent(id, sub int64, today string) {
+	i := c.find(id)
+	if i < 0 {
 		return
 	}
-	c.CurrentTask = 0
-	for _, i := range c.dayTasks(today) {
-		if !c.Tasks[i].Done {
-			c.CurrentTask = c.Tasks[i].ID
-			return
+	c.Tasks[i].Done = false
+	if s := c.Tasks[i].sub(sub); s != nil {
+		s.Done = false
+	}
+	c.CurrentTask, c.CurrentSub = id, sub
+	c.fixCurrent(today)
+}
+
+// fixCurrent picks today's first open task when there is no usable current one
+// (finished or deleted), and the first open subtask within the current task.
+func (c *Config) fixCurrent(today string) {
+	if c.currentTask() == nil {
+		c.CurrentTask = 0
+		for _, i := range c.dayTasks(today) {
+			if !c.Tasks[i].Done {
+				c.CurrentTask = c.Tasks[i].ID
+				break
+			}
+		}
+	}
+	if c.currentSub() != nil {
+		return
+	}
+	c.CurrentSub = 0
+	if t := c.currentTask(); t != nil {
+		for _, s := range t.Subs {
+			if !s.Done {
+				c.CurrentSub = s.ID
+				return
+			}
 		}
 	}
 }
+
+// ---- subtasks ----
+
+func (t *Task) sub(id int64) *Subtask {
+	for i := range t.Subs {
+		if t.Subs[i].ID == id {
+			return &t.Subs[i]
+		}
+	}
+	return nil
+}
+
+func (t *Task) subsDone() (n int) {
+	for _, s := range t.Subs {
+		if s.Done {
+			n++
+		}
+	}
+	return
+}
+
+// totalPomos counts the pomodoros spent on the task and all its subtasks.
+func (t *Task) totalPomos() int {
+	n := t.Pomos
+	for _, s := range t.Subs {
+		n += s.Pomos
+	}
+	return n
+}
+
+// newID is a creation timestamp, nudged if the clock has not ticked since the
+// last one.
+func (c *Config) newID() int64 {
+	id := time.Now().UnixNano()
+	for _, t := range c.Tasks {
+		id = max(id, t.ID+1)
+		for _, s := range t.Subs {
+			id = max(id, s.ID+1)
+		}
+	}
+	return id
+}
+
+func (c *Config) addSub(task int64, text, today string) int64 {
+	i := c.find(task)
+	if i < 0 {
+		return 0
+	}
+	id := c.newID()
+	c.Tasks[i].Subs = append(c.Tasks[i].Subs, Subtask{ID: id, Text: text})
+	c.fixCurrent(today)
+	return id
+}
+
+func (c *Config) toggleSub(task, id int64, today string) {
+	if i := c.find(task); i >= 0 {
+		if s := c.Tasks[i].sub(id); s != nil {
+			s.Done = !s.Done
+			c.fixCurrent(today)
+		}
+	}
+}
+
+func (c *Config) deleteSub(task, id int64, today string) {
+	if i := c.find(task); i >= 0 {
+		t := &c.Tasks[i]
+		for k := range t.Subs {
+			if t.Subs[k].ID == id {
+				t.Subs = append(t.Subs[:k], t.Subs[k+1:]...)
+				break
+			}
+		}
+		c.fixCurrent(today)
+	}
+}
+
+// reorderSub puts a subtask into a gap of its task's list, like reorder.
+func (c *Config) reorderSub(task, id int64, slot int) {
+	i := c.find(task)
+	if i < 0 {
+		return
+	}
+	var out []Subtask
+	s := c.Tasks[i].sub(id)
+	if s == nil {
+		return
+	}
+	moving := *s
+	for k, o := range c.Tasks[i].Subs {
+		if k == slot {
+			out = append(out, moving)
+		}
+		if o.ID != id {
+			out = append(out, o)
+		}
+	}
+	if slot >= len(c.Tasks[i].Subs) {
+		out = append(out, moving)
+	}
+	c.Tasks[i].Subs = out
+}
+
+// ---- changing tasks ----
 
 func (c *Config) toggleDone(id int64, today string) {
 	if i := c.find(id); i >= 0 {
@@ -244,6 +381,9 @@ func (c *Config) moveTasks(to, today string, match func(*Task) bool) int {
 		}
 	}
 	c.Tasks = append(keep, moved...)
+	if t := c.currentTask(); t != nil && t.Date > today {
+		c.CurrentTask = 0 // put off, so no longer what is being worked on
+	}
 	c.fixCurrent(today)
 	return len(moved)
 }

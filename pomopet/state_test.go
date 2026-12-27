@@ -185,3 +185,67 @@ func TestSlotFor(t *testing.T) {
 		}
 	}
 }
+
+func TestSubtasks(t *testing.T) {
+	c := defaultConfig()
+	a := c.addTask("a", d1, PrioHigh, d1)
+	b := c.addTask("b", d1, PrioLow, d1)
+	s1 := c.addSub(a, "1", d1)
+	s2 := c.addSub(a, "2", d1)
+	s3 := c.addSub(a, "3", d1)
+	names := func() (s string) {
+		for _, x := range c.Tasks[c.find(a)].Subs {
+			s += x.Text
+		}
+		return
+	}
+	if s := c.currentSub(); s == nil || s.ID != s1 {
+		t.Fatal("breaking down the current task should make its first step current")
+	}
+	var tm Timer
+	tm.Reset(&c)
+	now := time.Now()
+	tm.Advance(&c, true, now) // credited to subtask 1
+	c.toggleSub(a, s1, d1)
+	if c.CurrentSub != s2 {
+		t.Fatal("should move on to the next open step")
+	}
+	tm.Phase = PhaseFocus
+	tm.Advance(&c, true, now) // subtask 2
+	c.toggleSub(a, s2, d1)
+	c.toggleSub(a, s3, d1)
+	if c.CurrentTask != a || c.currentSub() != nil {
+		t.Fatal("with every step done the main task itself stays current")
+	}
+	tm.Phase = PhaseFocus
+	tm.Advance(&c, true, now) // main task
+	ta := &c.Tasks[c.find(a)]
+	if ta.Pomos != 1 || ta.Subs[0].Pomos != 1 || ta.Subs[1].Pomos != 1 || ta.totalPomos() != 3 || ta.subsDone() != 3 {
+		t.Fatalf("%+v", ta)
+	}
+	c.setCurrent(a, s3, d1)
+	if c.CurrentSub != s3 || ta.subsDone() != 2 {
+		t.Fatal("starting a finished step reopens it")
+	}
+	for _, tc := range []struct {
+		id   int64
+		slot int
+		want string
+	}{{s3, 0, "312"}, {s3, 1, "312"}, {s3, 3, "123"}, {s1, 2, "213"}, {s2, 3, "132"}, {s2, 1, "123"}} {
+		if c.reorderSub(a, tc.id, tc.slot); names() != tc.want {
+			t.Fatalf("got %s want %s", names(), tc.want)
+		}
+	}
+	c.moveOne(a, d2, d1)
+	if c.CurrentTask != b || c.CurrentSub != 0 || names() != "123" {
+		t.Fatal("moving the task takes its steps along and frees the timer")
+	}
+	c.setCurrent(a, s1, d1)
+	if c.toggleDone(b, d1); c.CurrentSub != s1 {
+		t.Fatal("explicitly chosen work on another day must stick")
+	}
+	c.deleteSub(a, s1, d1)
+	if names() != "23" || c.CurrentSub != c.Tasks[c.find(a)].sub(s3).ID && c.CurrentSub != s2 {
+		t.Fatalf("%s", names())
+	}
+}

@@ -14,10 +14,14 @@ A small orange pixel buddy sits on your desktop with a speech bubble showing the
   * **Drag** a task up or down to reorder it (or select it and press Ctrl+Up / Ctrl+Down; Esc cancels a drag).
   * **Priorities** are colour coded: red = High, amber = Medium, green = Low. Pick one before adding a task;
     later, click the coloured label to change it, or right-click the task.
+* Subtasks: select a main task and break it down in the column next to it. Press **Start** on a subtask to run the
+  timer on it (**Pause** / **Resume** while it is running). The pet's bubble shows that subtask, the finished pomodoro
+  is counted on it, and checking it off moves on to the next one. The main task shows the progress and the total.
 * Calendar: every task is recorded under the day you add it to. Dots show how many tasks a day has
   (coloured = open, grey = done). Click a day to see its list, or to plan tasks for it.
   * **To next day** moves one unfinished task; **Move N unfinished** moves all of them. The original day keeps
     a "moved to" note, and the task remembers which day it came from.
+  * **Hide calendar** collapses the calendar and timer settings; the `<` and `>` buttons still change the day.
   * If tasks from earlier days are still open, the pet tells you and one button brings them to today.
 
 ![Tasks, calendar and settings](screenshot.png)
